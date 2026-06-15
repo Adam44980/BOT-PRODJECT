@@ -1,69 +1,114 @@
 const mineflayer = require('mineflayer');
-const http = require('http');
+const express = require('express');
+const app = express();
 
-// --- 1. SYSTÈME ANTI-SOMMEIL (POUR RENDER) ---
-// Crée un mini-site web invisible pour empêcher Render d'endormir tes bots
-http.createServer((req, res) => {
-    res.write("Les bots de NovaFantasia sont en ligne H24 !");
-    res.end();
-}).listen(process.env.PORT || 3000, () => {
-    console.log("[Système] Serveur web de maintien en vie activé.");
+// ==========================================
+// 1. LE FIL DE VIE POUR RENDER (Anti-crash)
+// ==========================================
+const PORT = process.env.PORT || 3000;
+app.get('/', (req, res) => {
+    res.send('NovaFantasia Bots : Mode Patrouille Activé ! 👮‍♂️🤖');
+});
+app.listen(PORT, () => {
+    console.log(`[Render] Serveur web activé sur le port ${PORT}`);
 });
 
-// --- 2. CONFIGURATION DE TON SERVEUR MINECRAFT ---
-const serverIP = 'novafantasia.falixsrv.me'; // Ton adresse est intégrée ici !
-const versionMinecraft = '1.21.1';          // Ta version de jeu
+// ==========================================
+// 2. CONFIGURATION DU TRAJET (Coordonnées)
+// ==========================================
+const config = {
+    host: 'novafantasia.falixsrv.me',
+};
 
-// Fonction qui gère chaque bot de manière 100% indépendante
-function lancerBot(pseudo) {
-    console.log(`[${pseudo}] Connexion en cours sur ${serverIP}...`);
+// ICI : Tu peux modifier les coordonnées (X et Z) pour changer leur chemin !
+// Actuellement, ça fait un carré de 6 blocs autour de leur spawn.
+const trajet = [
+    { x: 73.5, z: -117.5 },  // Point 1
+    { x: 73.5, z: -123.5 },  // Point 2
+    { x: 67.5, z: -123.5 },  // Point 3
+    { x: 67.5, z: -117.5 }   // Point 4
+];
+
+const botNames = ['NovaBot_1', 'NovaBot_2', 'NovaBot_3'];
+const bots = {};
+
+// ==========================================
+// 3. FONCTION DE CRÉATION D'UN BOT
+// ==========================================
+function startBot(name) {
+    console.log(`[${name}] Tentative de connexion...`);
 
     const bot = mineflayer.createBot({
-        host: serverIP,
-        username: pseudo,
-        version: versionMinecraft,
-        auth: 'offline' // Obligatoire pour se connecter sans vrai compte Microsoft
+        host: config.host,
+        username: name
     });
 
-    // Quand le bot entre en jeu
+    // Chaque bot commence au premier point du trajet
+    bot.currentPointIndex = 0;
+
     bot.on('spawn', () => {
-        console.log(`[${pseudo}] Connecté sur NovaFantasia ! Activation du saut anti-AFK.`);
+        console.log(`[${name}] 🟢 Connecté, début de la patrouille !`);
         
-        // Petit saut toutes les 15 secondes pour bloquer le kick d'inactivité
-        const afkTimer = setInterval(() => {
-            if (bot && bot.entity) {
-                bot.setControlState('jump', true);
-                setTimeout(() => bot.setControlState('jump', false), 500);
-            }
-        }, 15000);
+        // Boucle de déplacement toutes les 200ms (très fluide)
+        if (!bot.patrolInterval) {
+            bot.patrolInterval = setInterval(() => {
+                if (!bot.entity || !bot.entity.position) return;
 
-        // Si le bot est déco, on coupe son chrono pour éviter les bugs
-        bot.on('end', () => clearInterval(afkTimer));
+                // Sélection du point cible actuel
+                const cible = trajet[bot.currentPointIndex];
+                
+                // Calcul de la distance entre le bot et la cible
+                const dx = cible.x - bot.entity.position.x;
+                const dz = cible.z - bot.entity.position.z;
+                const distance = Math.sqrt(dx * dx + dz * dz);
+
+                // Si le bot est assez proche du point (moins de 1.5 bloc)
+                if (distance < 1.5) {
+                    // Il passe au point suivant du trajet
+                    bot.currentPointIndex = (bot.currentPointIndex + 1) % trajet.length;
+                    console.log(`[${name}] Étape atteinte. Direction le point suivant !`);
+                } else {
+                    // Sinon, il regarde vers le point et avance
+                    const yaw = Math.atan2(-dx, -dz);
+                    bot.look(yaw, 0, true); // Aligne le regard instantanément
+                    bot.setControlState('forward', true);
+
+                    // Petit anti-bloquage : 5% de chance de sauter s'il y a un demi-bloc ou un obstacle
+                    if (Math.random() < 0.05) {
+                        bot.setControlState('jump', true);
+                        setTimeout(() => bot.setControlState('jump', false), 400);
+                    }
+                }
+            }, 200);
+        }
     });
 
-    // RECONNEXION AUTOMATIQUE INDÉPENDANTE (Dès qu'il se fait kick)
+    // En cas de déconnexion
     bot.on('end', (reason) => {
-        console.log(`[${pseudo}] Déconnecté. Raison : ${reason}`);
-        console.log(`[${pseudo}] Relance automatique dans 10 secondes...`);
-        
-        // Le bot attend 10 secondes et se reconnecte tout seul de son côté
+        console.log(`[${name}] 🔴 Déconnecté (${reason})`);
+        clearInterval(bot.patrolInterval);
+        bot.patrolInterval = null;
+
+        console.log(`[${name}] Relance automatique dans 15 secondes...`);
         setTimeout(() => {
-            lancerBot(pseudo);
-        }, 10000);
+            startBot(name);
+        }, 15000);
     });
 
-    // Gestion des erreurs pour éviter que le script ne plante
     bot.on('error', (err) => {
-        console.log(`[${pseudo}] Erreur système : ${err.message}`);
+        console.error(`[${name}] ⚠️ Erreur :`, err.message);
     });
+
+    bots[name] = bot;
 }
 
-// --- DÉMARRAGE DES DEUX BOTS ---
-
-// Le premier bot se connecte immédiatement
-lancerBot('NovaBot_1');
-
-// Le deuxième bot se connecte 2 minutes plus tard (120 000 ms)
-setTimeout(() => {
-    lancerBot('NovaBot_2');
-}, 120000);
+// ==========================================
+// 4. LANCEMENT PROGRESSIF DES 3 BOTS
+// ==========================================
+// Les bots se connectent avec 1 minute d'écart. 
+// Ils vont donc se suivre à la queue leu leu sur le trajet sans se rentrer dedans !
+botNames.forEach((name, index) => {
+    setTimeout(() => {
+        startBot(name);
+    }, index * 60000); 
+});
